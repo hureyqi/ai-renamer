@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 打包产物(PyInstaller)
+build/
+dist/
+*.spec.bak
+
+# 便携版发布产物(含内置运行时/ffmpeg,体积大,不入库)
+Release/
+*.zip
+
+# 本地 ffmpeg 二进制(自行安装或便携版内置,不入库)
+ffmpeg/
+
+# 测试截图
+snapshot*.png
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
