@@ -1,20 +1,23 @@
 """主窗口(UI v2 全面重构版):分区卡片、高对比配色、空状态引导、宽行高预览。"""
 from __future__ import annotations
 
+import json
+import threading
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QEvent, QObject
-from PyQt6.QtGui import QPixmap, QFont, QColor, QIcon
+from PyQt6.QtCore import Qt, QEvent, QObject, QUrl
+from PyQt6.QtGui import QPixmap, QFont, QColor, QIcon, QDesktopServices
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QLineEdit, QPushButton, QComboBox, QCheckBox, QProgressBar,
     QTableWidget, QTableWidgetItem, QHeaderView, QTextEdit, QMessageBox,
     QFileDialog, QAbstractItemView, QGroupBox, QFrame, QSplitter,
-    QSizePolicy,
+    QSizePolicy, QTabWidget,
 )
 
 from config import AppConfig, config_path, DEFAULT_BASE_URL
+
 from core import file_collector, ollama_client
 from core.renamer import RenameCandidate
 from core.workers import CollectWorker, AnalyzeWorker, RenameWorker
@@ -84,6 +87,12 @@ QLineEdit, QComboBox {
 QLineEdit:focus, QComboBox:focus {
     border: 1px solid #4F46E5;
     background: #FFFFFF;
+}
+QLineEdit[compact="true"], QComboBox[compact="true"] {
+    padding: 4px 10px;
+}
+QPushButton[compact="true"] {
+    min-height: 18px; padding: 6px 12px;
 }
 QLineEdit:disabled, QComboBox:disabled {
     background: #F1F5F9;
@@ -166,9 +175,10 @@ QPushButton[role="secondary"] {
     color: #1D4ED8;
     border: 1px solid #BFDBFE;
 }
-QPushButton[role="secondary"]:hover { background: #DBEAFE; }
+QPushButton[role="secondary"]:hover { background: #BFDBFE; }
 QPushButton[role="secondary"]:disabled {
-    background: #F1F5F9; color: #94A3B8; border-color: #E2E8F0;
+    background: rgba(148, 163, 184, 0.18); color: #94A3B8;
+    border-color: rgba(148, 163, 184, 0.35); opacity: 0.6;
 }
 
 /* —— 警告/取消(柔红) —— */
@@ -282,6 +292,129 @@ QLabel[role="statusLabel"] {
 """
 
 
+# 黑暗主题 QSS:深底 #0f172a~#1e293b + 高对比浅字
+DARK_QSS = """
+QMainWindow { background: #0f172a; color: #f8fafc; }
+QWidget { color: #e2e8f0; font-size: 10.5pt; }
+QLabel { color: #f1f5f9; padding: 0; }
+QLabel[role="sectionTitle"] { color: #f8fafc; font-weight: 700; font-size: 11pt; }
+
+QGroupBox {
+    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    margin-top: 10px; padding-top: 16px; padding-left: 12px;
+    padding-right: 12px; padding-bottom: 8px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin; subcontrol-position: top left; left: 16px;
+    padding: 0 8px; background: #334155; border: 1px solid #334155;
+    border-radius: 6px; color: #f8fafc; font-weight: 700;
+}
+
+QLineEdit, QComboBox {
+    background: #0f172a; border: 1px solid #475569; border-radius: 6px;
+    padding: 6px 10px; selection-background-color: #6366f1;
+    selection-color: white; min-height: 22px; color: #e2e8f0;
+}
+QLineEdit:focus, QComboBox:focus { border: 1px solid #6366f1; background: #0f172a; }
+QLineEdit[compact="true"], QComboBox[compact="true"] {
+    padding: 4px 10px;
+}
+QPushButton[compact="true"] {
+    min-height: 18px; padding: 6px 12px;
+}
+QLineEdit:disabled, QComboBox:disabled { background: #1e293b; color: #94a3b8; }
+QComboBox QAbstractItemView {
+    background: #0f172a; border: 1px solid #475569;
+    selection-background-color: #6366f1; selection-color: white;
+    color: #e2e8f0; outline: 0;
+}
+
+QCheckBox { color: #e2e8f0; spacing: 6px; }
+QCheckBox::indicator {
+    width: 17px; height: 17px; border-radius: 4px;
+    border: 1px solid #64748b; background: #0f172a;
+}
+QCheckBox::indicator:checked { background: #6366f1; border: 1px solid #6366f1; }
+
+QPushButton {
+    background: #334155; color: #e2e8f0; border: 1px solid #475569;
+    border-radius: 6px; padding: 7px 16px; font-weight: 600; min-height: 18px;
+}
+QPushButton:hover { background: #475569; }
+QPushButton:pressed { background: #64748b; color: white; }
+QPushButton:disabled { background: #1e293b; color: #64748b; border-color: #334155; }
+
+QPushButton[role="primary"] { background: #6366f1; color: white; border: 1px solid #818cf8; }
+QPushButton[role="primary"]:hover { background: #4f46e5; }
+QPushButton[role="primary"]:disabled { background: #4338ca; color: #a5b4fc; border-color: #4338ca; }
+
+QPushButton[role="primary-success"] { background: #059669; color: white; border: 1px solid #10b981; }
+QPushButton[role="primary-success"]:hover { background: #047857; }
+QPushButton[role="primary-success"]:disabled { background: #065f46; color: #6ee7b7; border-color: #065f46; }
+
+QPushButton[role="secondary"] { background: #1e3a5f; color: #93c5fd; border: 1px solid #33598f; }
+QPushButton[role="secondary"]:hover { background: #33598f; }
+QPushButton[role="secondary"]:disabled {
+    background: rgba(100, 116, 139, 0.22); color: #64748b;
+    border-color: rgba(100, 116, 139, 0.4); opacity: 0.6;
+}
+
+QPushButton[role="danger"] { background: #4d1d1d; color: #fca5a5; border: 1px solid #7f2626; }
+QPushButton[role="danger"]:hover { background: #6b2323; }
+QPushButton[role="danger"]:disabled { background: #1e293b; color: #64748b; border-color: #334155; }
+
+QProgressBar {
+    background: #0f172a; border: 1px solid #475569; border-radius: 6px;
+    text-align: center; height: 20px; color: #cbd5e1; font-weight: 600;
+}
+QProgressBar::chunk {
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #6366f1, stop:1 #10b981);
+    border-radius: 5px;
+}
+
+QTableWidget {
+    background: #0f172a; alternate-background-color: #1e293b;
+    gridline-color: #334155; border: 1px solid #475569; border-radius: 8px;
+    selection-background-color: #274b77; selection-color: #e2e8f0;
+}
+QTableWidget::item { padding: 4px 8px; border: none; color: #e2e8f0; }
+QTableWidget::item:selected { background: #274b77; color: #f8fafc; }
+QHeaderView::section {
+    background: #334155; color: #e2e8f0; padding: 8px 10px; border: none;
+    border-right: 1px solid #1e293b; border-bottom: 2px solid #1e293b;
+    font-weight: 700; qproperty-alignment: AlignCenter;
+}
+QHeaderView::section:last { border-right: none; }
+QTableCornerButton::section { background: #334155; border: none; border-bottom: 2px solid #1e293b; }
+QScrollBar:vertical { background: #1e293b; width: 12px; margin: 0; }
+QScrollBar::handle:vertical { background: #475569; border-radius: 6px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+
+QTextEdit#logConsole {
+    background: #05070d; color: #e2e8f0;
+    font-family: "Consolas","JetBrains Mono","Courier New",monospace;
+    border: 1px solid #1e293b; border-radius: 8px; padding: 8px 12px;
+    selection-background-color: #6366f1; selection-color: white;
+}
+QLabel[role="logTag"] { background: #05070d; color: #67e8f9; padding: 4px 10px; border-radius: 6px; font-weight: 700; }
+
+QLabel[role="emptyState"] {
+    color: #94a3b8; background: rgba(15,23,42,220);
+    border: 2px dashed #334155; border-radius: 10px;
+    padding: 40px 30px; font-size: 11pt; qproperty-alignment: AlignCenter;
+}
+QLabel[role="statusLabel"] { color: #e2e8f0; font-weight: 600; }
+"""
+
+# 主题模式映射
+THEME_MODES = {
+    "light": "☀️ 浅色模式",
+    "dark": "🌙 黑暗模式",
+    "system": "💻 跟随系统",
+}
+
+
+
 class _TableEmptyStateOverlay(QLabel):
     """表格无数据时的覆盖引导层(随表格尺寸变化自动居中)。"""
 
@@ -341,15 +474,23 @@ class MainWindow(QMainWindow):
             self.cfg.chars = 20
         if not self.cfg.language:
             self.cfg.language = "中文"
+        if not getattr(self.cfg, "theme", None):
+            self.cfg.theme = "light"
+        self.theme = self.cfg.theme
 
         self.current_dir: Optional[Path] = None
         self.candidates: list[RenameCandidate] = []
+        self._job_files: list[Path] = []
+        self._job_done = 0
+        self._job_total = 0
+        self._pending_resume: list[Path] = []
         self._collect_worker: Optional[CollectWorker] = None
         self._analyze_worker: Optional[AnalyzeWorker] = None
         self._rename_worker: Optional[RenameWorker] = None
 
         self._build_ui()
         self.setStyleSheet(STYLE_QSS)
+        self._apply_theme(self.theme)
         self._apply_initial_state()
 
     # =================================================================
@@ -363,6 +504,28 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(12, 12, 12, 10)
         root.setSpacing(8)   # 卡片间紧凑间距
+
+        # ── 顶部 Header 栏:应用名 + 主题模式切换 ──
+        header = QWidget()
+        header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        h_lay = QHBoxLayout(header)
+        h_lay.setContentsMargins(2, 0, 2, 0)
+        h_lay.setSpacing(8)
+        app_title = QLabel("🎨  AI 文件智能重命名")
+        app_title.setStyleSheet("font-size:13pt; font-weight:800;")
+        h_lay.addWidget(app_title)
+        h_lay.addStretch(1)
+        h_lay.addWidget(QLabel("主题:"))
+        self.theme_combo = QComboBox()
+        for _k, _lbl in THEME_MODES.items():
+            self.theme_combo.addItem(_lbl)
+        self.theme_combo.setCurrentIndex(
+            list(THEME_MODES.keys()).index(self.theme or "light")
+        )
+        self.theme_combo.currentIndexChanged.connect(self.on_theme_changed)
+        self.theme_combo.setMinimumWidth(132)   # 容纳 ☀️ 浅色模式 完整文案
+        h_lay.addWidget(self.theme_combo)
+        root.addWidget(header, 0)
 
         # ── 上半部分:逐行垂直堆叠(独占一行、横向撑满),高度全部 Fixed ──
         dir_group = self._build_dir_group()
@@ -403,13 +566,18 @@ class MainWindow(QMainWindow):
         table_box.setMinimumWidth(600)
         self.splitter.addWidget(table_box)
 
-        log_box = self._build_log_panel()
-        log_box.setMinimumWidth(300)
-        self.splitter.addWidget(log_box)
+        right_tabs = QTabWidget()
+        right_tabs.setMinimumWidth(300)
+        right_tabs.setDocumentMode(True)
+        right_tabs.addTab(self._build_log_panel(), "📝  日志控制台")
+        right_tabs.addTab(self._build_support_panel(), "🤝  协助支持")
+        self.splitter.addWidget(right_tabs)
+        self._right_tabs = right_tabs
 
-        # 初始宽度比例 7:3
+        # 初始宽度比例 70:30
         self.splitter.setStretchFactor(0, 7)
         self.splitter.setStretchFactor(1, 3)
+        self.splitter.setSizes([700, 300])   # 设定初始 70:30 比例
         root.addWidget(self.splitter, 1)
 
     # --- 1) 目录选择 ---
@@ -420,14 +588,16 @@ class MainWindow(QMainWindow):
         lay.setSpacing(10)
 
         lbl = QLabel("文件夹路径:")
-        lbl.setStyleSheet("color: #0F172A; font-weight: 600;")
+        lbl.setStyleSheet("font-weight: 600;")
         lbl.setFixedWidth(84)
         lay.addWidget(lbl)
 
         self.dir_edit = QLineEdit()
-        self.dir_edit.setPlaceholderText("点击右侧按钮选择文件夹,或直接拖拽到窗口...")
-        self.dir_edit.setReadOnly(True)
+        self.dir_edit.setPlaceholderText("可直接粘贴 / 输入目录路径,或点击右侧按钮选择 (Ctrl+V)")
+        self.dir_edit.setReadOnly(False)
         self.dir_edit.setMinimumHeight(34)
+        self.dir_edit.setClearButtonEnabled(True)
+        self.dir_edit.editingFinished.connect(self.on_path_entered)
         lay.addWidget(self.dir_edit, 1)
 
         self.btn_pick = QPushButton("📂  选择目录")
@@ -459,17 +629,24 @@ class MainWindow(QMainWindow):
         self.cfg_grid.addWidget(self._mk_label("Ollama 地址:"), 0, 0)
         self.url_edit = QLineEdit(self.cfg.base_url or DEFAULT_BASE_URL)
         self.url_edit.setPlaceholderText("http://localhost:11434")
+        self.url_edit.setFixedHeight(32)
+        self.url_edit.setProperty("compact", "true")
         self.url_edit.editingFinished.connect(self.on_url_changed)
         self.cfg_grid.addWidget(self.url_edit, 0, 1)
 
         self.cfg_grid.addWidget(self._mk_label("模型:"), 0, 2)
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
+        self.model_combo.setMinimumWidth(140)   # 确保模型全名完整显示
+        self.model_combo.setFixedHeight(32)
+        self.model_combo.setProperty("compact", "true")
         self.model_combo.lineEdit().setPlaceholderText("请先点击「检测」")
         self.cfg_grid.addWidget(self.model_combo, 0, 3)
 
         self.btn_detect = QPushButton("🔎  检测")
         self.btn_detect.setProperty("role", "secondary")
+        self.btn_detect.setFixedHeight(32)
+        self.btn_detect.setProperty("compact", "true")
         self.btn_detect.clicked.connect(self.on_detect_models)
         self.cfg_grid.addWidget(self.btn_detect, 0, 4)
 
@@ -477,18 +654,24 @@ class MainWindow(QMainWindow):
         self.frames_edit = QLineEdit(str(self.cfg.frames or 3))
         self.frames_edit.setPlaceholderText("默认 3")
         self.frames_edit.setFixedWidth(70)
+        self.frames_edit.setFixedHeight(32)
+        self.frames_edit.setProperty("compact", "true")
         self.cfg_grid.addWidget(self.frames_edit, 0, 6)
 
         self.cfg_grid.addWidget(self._mk_label("语言:"), 0, 7)
         self.lang_edit = QLineEdit(self.cfg.language or "中文")
         self.lang_edit.setPlaceholderText("默认 中文")
         self.lang_edit.setFixedWidth(90)
+        self.lang_edit.setFixedHeight(32)
+        self.lang_edit.setProperty("compact", "true")
         self.cfg_grid.addWidget(self.lang_edit, 0, 8)
 
         self.cfg_grid.addWidget(self._mk_label("最大字符:"), 0, 9)
         self.chars_edit = QLineEdit(str(self.cfg.chars or 20))
         self.chars_edit.setPlaceholderText("默认 20")
         self.chars_edit.setFixedWidth(70)
+        self.chars_edit.setFixedHeight(32)
+        self.chars_edit.setProperty("compact", "true")
         self.cfg_grid.addWidget(self.chars_edit, 0, 10)
 
         # 第二行:自定义提示词(单行,不高)
@@ -497,6 +680,8 @@ class MainWindow(QMainWindow):
         self.prompt_edit.setPlaceholderText(
             "默认提示词:请分析图片/视频画面,用简短的中文短语描述其核心主体与动作(最多 20 字)..."
         )
+        self.prompt_edit.setFixedHeight(32)
+        self.prompt_edit.setProperty("compact", "true")
         self.cfg_grid.addWidget(self.prompt_edit, 1, 1, 1, 10)
         return gb
 
@@ -553,6 +738,21 @@ class MainWindow(QMainWindow):
         self.btn_scan.setFont(font)
         self.btn_scan.clicked.connect(self.on_analyze)
         lay.addWidget(self.btn_scan)
+
+        # -- 暂停/恢复 + 导入任务(中断恢复) --
+        self.btn_pause = QPushButton("⏸  暂停分析")
+        self.btn_pause.setProperty("role", "secondary")
+        self.btn_pause.setMinimumHeight(34)
+        self.btn_pause.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pause.setEnabled(False)
+        self.btn_pause.clicked.connect(self.on_toggle_pause)
+        lay.addWidget(self.btn_pause)
+        self.btn_import_task = QPushButton("📂  导入任务")
+        self.btn_import_task.setProperty("role", "secondary")
+        self.btn_import_task.setMinimumHeight(34)
+        self.btn_import_task.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_import_task.clicked.connect(self.on_import_task)
+        lay.addWidget(self.btn_import_task)
 
         # -- 取消(柔红) --
         self.btn_cancel = QPushButton("⏹  取消操作")
@@ -655,13 +855,12 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_log_panel(self) -> QWidget:
-        box = QGroupBox("📝  日志控制台")
-        # 右侧面板:随 Splitter 高度自适应拉伸,不再固定高度
+        box = QWidget()
         box.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(14, 20, 14, 12)
+        lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(8)
 
         # 日志控件行:标签 + 清空日志 + 自动滚动开关
@@ -670,10 +869,10 @@ class MainWindow(QMainWindow):
         tag.setProperty("role", "logTag")
         top.addWidget(tag)
         top.addStretch(1)
-        self.btn_clear_log = QPushButton("🗑  清空日志")
+        self.btn_clear_log = QPushButton("🗑  清空")
         self.btn_clear_log.clicked.connect(lambda: self.log_view.clear())
         top.addWidget(self.btn_clear_log)
-        self.chk_auto_scroll = QCheckBox("自动滚动到底部")
+        self.chk_auto_scroll = QCheckBox("自动滚动")
         self.chk_auto_scroll.setChecked(True)
         self.chk_auto_scroll.setCursor(Qt.CursorShape.PointingHandCursor)
         top.addWidget(self.chk_auto_scroll)
@@ -685,12 +884,61 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.log_view, 1)
         return box
 
+    # ─── 协助支持 Tab(感谢致辞 + 推荐开源项目卡片) ───
+    def _build_support_panel(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(14)
+
+        head = QLabel("💛  感谢各界支持")
+        head.setStyleSheet("font-size:14pt; font-weight:800;")
+        lay.addWidget(head)
+
+        thanks = QLabel(
+            "由衷感谢开源社区以及每一位为本项目提供使用反馈、Bug 报告与功能建议的用户。\n\n"
+            "是你们的支持,让这个本地 Ollama 驱动的文件智能重命名工具不断完善。\n\n"
+            "如果你喜欢本项目,欢迎 Star 支持;遇到问题请在 Issues 反馈,我们共同成长。"
+        )
+        thanks.setWordWrap(True)
+        thanks.setStyleSheet("font-size:11pt; line-height:1.7;")
+        lay.addWidget(thanks)
+
+        lay.addSpacing(4)
+
+        card = QGroupBox("✨  推荐开源项目")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(14, 22, 14, 14)
+        cl.setSpacing(8)
+        cl.addWidget(QLabel("📦  x-spider-master-2026"))
+
+        link = QLabel()
+        link.setTextFormat(Qt.TextFormat.RichText)
+        link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        link.setOpenExternalLinks(True)
+        link.setText(
+            '<a href="https://github.com/xxxx/x-spider-master-2026" '
+            'style="color:#3B82F6; font-weight:700;">github.com/xxxx/x-spider-master-2026</a>'
+        )
+        cl.addWidget(link)
+
+        intro = QLabel(
+            "x-spider-master-2026 是一款高效、强大的自动化数据抓取与多媒体资源采集工具,"
+            "专为海量资源离线整理与自动化流水线设计。"
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("font-size:10.5pt; line-height:1.6;")
+        cl.addWidget(intro)
+        lay.addWidget(card)
+        lay.addStretch(1)
+        return box
+
     # ── 小工具 ──
     @staticmethod
     def _mk_label(text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setStyleSheet(
-            "color: #0F172A; font-weight: 600;"
+            "font-weight: 600;"
             "min-width: 96px; padding: 0 2px;"
         )
         lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -703,6 +951,42 @@ class MainWindow(QMainWindow):
         fr.setStyleSheet("color: #CBD5E1; margin: 0 10px;")
         fr.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Expanding)
         return fr
+
+    # =================================================================
+    # 主题切换
+    # =================================================================
+    def _system_dark_mode(self) -> bool:
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            )
+            val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return val == 0
+        except Exception:
+            return False
+
+    def _apply_theme(self, mode: Optional[str] = None):
+        if mode is None:
+            mode = getattr(self, "theme", "light")
+        force_dark = False
+        if mode == "dark":
+            force_dark = True
+        elif mode == "system":
+            force_dark = self._system_dark_mode()
+        self.setStyleSheet(DARK_QSS if force_dark else STYLE_QSS)
+        # 主题切换提示不写入日志控制台(主题下拉框位于顶部 Header 右上角)
+
+    def on_theme_changed(self, index: int):
+        mode = list(THEME_MODES.keys())[index]
+        self.theme = mode
+        self.cfg.theme = mode
+        try:
+            self.cfg.save(config_path())
+        except Exception:
+            pass
+        self._apply_theme(mode)
 
     # =================================================================
     # 初始状态 / 配置持久化
@@ -767,6 +1051,44 @@ class MainWindow(QMainWindow):
         self.cfg.last_dir = str(self.current_dir)
         self.cfg.save(config_path())
         self.log(f"📁 已选择目录: {self.current_dir}")
+
+    def on_path_entered(self):
+        """手动粘贴/输入路径后自动触发文件扫描。"""
+        if self._running_worker():
+            self.log("⚠️ 任务运行中,路径切换将在任务结束后生效")
+            return
+        text = self.dir_edit.text().strip().strip('"')
+        if not text:
+            return
+        p = Path(text)
+        if not p.exists() or not p.is_dir():
+            self.log(f"⚠️ 路径不存在或不是文件夹: {text}")
+            return
+        was_changed = self.current_dir != p
+        self.current_dir = p
+        self.cfg.last_dir = str(p)
+        self.cfg.save(config_path())
+        self.log(f"📁 已设置目录: {p}")
+        if was_changed:
+            self._auto_scan()
+
+    def _auto_scan(self):
+        """自动扫描当前目录下匹配的文件并提示数量(不自动跑 AI)。"""
+        if not self.current_dir:
+            return
+        try:
+            files = file_collector.scan_files(
+                self.current_dir,
+                want_video=self.chk_video.isChecked(),
+                want_image=self.chk_image.isChecked(),
+            )
+        except Exception as e:
+            self.log(f"⚠️ 扫描失败: {e}")
+            return
+        if files:
+            self.log(f"🔍 已自动扫描到 {len(files)} 个文件,点击【🤖 开始 AI 分析】即可生成文件名")
+        else:
+            self.log("📭 所选目录下暂未发现匹配的视频/图片文件")
 
     def on_url_changed(self):
         self.cfg.base_url = self.url_edit.text().strip() or DEFAULT_BASE_URL
@@ -845,11 +1167,17 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "进行中", "当前已有任务在运行,请先等待或取消")
             return
         self._sync_cfg_from_ui()
-        files = file_collector.scan_files(
-            self.current_dir,
-            want_video=self.chk_video.isChecked(),
-            want_image=self.chk_image.isChecked(),
-        )
+        if self._pending_resume:
+            files = [f for f in self._pending_resume if f.exists()]
+            self._pending_resume = []
+            if files:
+                self.log(f"🔁 断点续传: 继续分析 {len(files)} 个待处理文件")
+        else:
+            files = file_collector.scan_files(
+                self.current_dir,
+                want_video=self.chk_video.isChecked(),
+                want_image=self.chk_image.isChecked(),
+            )
         if not files:
             QMessageBox.information(self, "无文件", "所选目录下没有匹配的文件")
             return
@@ -857,6 +1185,10 @@ class MainWindow(QMainWindow):
         # 清空表格
         self.table.setRowCount(0)
         self.candidates.clear()
+        self._pending_resume = []
+        self._job_files = list(files)
+        self._job_done = 0
+        self._job_total = len(files)
         self._empty_overlay.setVisible(False)  # 开始分析时先隐藏空状态
 
         self._set_busy(True, "AI 分析")
@@ -1021,6 +1353,126 @@ class MainWindow(QMainWindow):
         )
 
     # =================================================================
+    # 暂停/恢复 + 任务持久化(中断恢复)
+    # =================================================================
+    def on_toggle_pause(self):
+        if self.btn_pause.text().startswith("⏸"):
+            self._pause_job()
+        else:
+            self._resume_job()
+
+    def _pause_job(self):
+        worker = self._analyze_worker or self._rename_worker or self._collect_worker
+        if worker and worker.isRunning():
+            worker.request_pause()
+        self.btn_pause.setText("▶️  恢复分析")
+        self.btn_pause.setProperty("role", "primary")
+        self.btn_pause.style().unpolish(self.btn_pause)
+        self.btn_pause.style().polish(self.btn_pause)
+        self.status_label.setText("⏸  已暂停,正在处理当前单项...")
+        self.log("⏸ 已请求暂停,将完成当前单项后保存任务状态")
+        if self._analyze_worker and self._analyze_worker.isRunning():
+            threading.Timer(0.8, self._save_task_progress).start()
+
+    def _resume_job(self):
+        worker = self._analyze_worker or self._rename_worker or self._collect_worker
+        if worker and worker.isRunning():
+            worker.request_resume()
+        self.btn_pause.setText("⏸  暂停分析")
+        self.btn_pause.setProperty("role", "secondary")
+        self.btn_pause.style().unpolish(self.btn_pause)
+        self.btn_pause.style().polish(self.btn_pause)
+        self.status_label.setText("▶️  已恢复")
+        self.log("▶️ 已恢复分析")
+
+    def _candidate_to_dict(self, c: RenameCandidate) -> dict:
+        return {
+            "file_path": str(c.file_path),
+            "rel_path": c.rel_path,
+            "ext": c.ext,
+            "kind": c.kind,
+            "suggested_name": c.suggested_name,
+            "new_full_name": c.new_full_name,
+            "thumbnail": str(c.thumbnail) if c.thumbnail else None,
+            "status": c.status,
+            "error": c.error,
+        }
+
+    def _save_task_progress(self):
+        """把当前进度/待处理列表/已生成映射保存为 task_progress.json。"""
+        try:
+            done_paths = {str(c.file_path) for c in self.candidates}
+            pending = [str(f) for f in self._job_files if str(f) not in done_paths]
+            payload = {
+                "app": "AI-Renamer",
+                "version": "1.1",
+                "dir": str(self.current_dir) if self.current_dir else "",
+                "done": self._job_done,
+                "total": self._job_total,
+                "cfg": {
+                    "base_url": self.cfg.base_url,
+                    "model": self.cfg.model,
+                    "frames": self.cfg.frames,
+                    "chars": self.cfg.chars,
+                    "language": self.cfg.language,
+                },
+                "candidates": [self._candidate_to_dict(c) for c in self.candidates],
+                "pending": pending,
+            }
+            out = Path("task_progress.json")
+            out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.log(f"💾 任务状态已保存: {out.resolve()} ({len(self.candidates)} 条映射, {len(pending)} 个待处理)")
+        except Exception as e:
+            self.log(f"⚠️ 任务保存失败: {e}")
+
+    def _dict_to_candidate(self, d: dict) -> RenameCandidate:
+        return RenameCandidate(
+            file_path=Path(d.get("file_path") or ""),
+            rel_path=d.get("rel_path") or "",
+            ext=d.get("ext") or "",
+            kind=d.get("kind") or "unknown",
+            suggested_name=d.get("suggested_name") or "",
+            new_full_name=d.get("new_full_name") or "",
+            thumbnail=Path(d["thumbnail"]) if d.get("thumbnail") else None,
+            status=d.get("status") or "error",
+            error=d.get("error") or "",
+        )
+
+    def on_import_task(self):
+        if self._running_worker():
+            QMessageBox.information(self, "进行中", "当前有任务在运行,请先暂停/取消后再导入")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入任务状态", "task_progress.json", "任务文件 (*.json)"
+        )
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception as e:
+            QMessageBox.warning(self, "导入失败", f"无法解析任务文件: {e}")
+            return
+        self.candidates = [self._dict_to_candidate(c) for c in data.get("candidates", [])]
+        self._rebuild_table_from_candidates()
+        if data.get("dir"):
+            p = Path(data["dir"])
+            if p.exists():
+                self.current_dir = p
+                self.dir_edit.setText(str(p))
+                self.cfg.last_dir = str(p)
+                self.cfg.save(config_path())
+        self._pending_resume = [Path(f) for f in data.get("pending", [])]
+        n_pending = len(self._pending_resume)
+        self.log(f"📂 已导入任务: {len(self.candidates)} 条映射, {n_pending} 个待处理")
+        self.status_label.setText(f"📂 已导入任务: {len(self.candidates)} 条, 待处理 {n_pending} 个")
+
+    def _rebuild_table_from_candidates(self):
+        self.table.setRowCount(0)
+        self._empty_overlay.setVisible(len(self.candidates) == 0)
+        for cand in self.candidates:
+            self._on_candidate_ready(cand)
+
+    # =================================================================
     # 取消 / 进度 / 其它通用方法
     # =================================================================
     def on_cancel(self):
@@ -1030,6 +1482,8 @@ class MainWindow(QMainWindow):
                 w.requestInterruption()
                 self.log(f"⏹ 已请求取消: {w.__class__.__name__}")
                 cancelled = True
+        self.btn_pause.setText("⏸  暂停分析")
+        self.btn_pause.setProperty("role", "secondary")
         if not cancelled:
             self.log("ℹ️  当前无运行中的任务")
 
@@ -1046,10 +1500,13 @@ class MainWindow(QMainWindow):
             return
         pct = int(done * 100 / total)
         self.progress.setValue(pct)
+        self._job_done = done
         self.status_label.setText(f"⏳  ({done}/{total})  {name}")
 
     def _on_worker_thread_finished(self):
         self._set_busy(False)
+        self.btn_pause.setText("⏸  暂停分析")
+        self.btn_pause.setProperty("role", "secondary")
 
     def _set_all_checked(self, checked: bool):
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
@@ -1063,10 +1520,11 @@ class MainWindow(QMainWindow):
         for btn in (
             self.btn_collect_video, self.btn_collect_image,
             self.btn_scan, self.btn_apply, self.btn_pick, self.btn_detect,
-            self.btn_select_all, self.btn_select_none,
+            self.btn_select_all, self.btn_select_none, self.btn_import_task,
         ):
             btn.setEnabled(not busy)
         self.btn_cancel.setEnabled(busy)
+        self.btn_pause.setEnabled(busy)
         # 状态锁:Worker 运行时禁止改路径/配置输入框,防止中途切换路径导致指针崩溃
         for wdg in (
             self.dir_edit, self.url_edit, self.model_combo,

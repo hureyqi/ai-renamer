@@ -42,6 +42,7 @@ class AppConfig:
     language: str = DEFAULT_LANGUAGE
     custom_prompt: str = ""
     last_dir: str = ""
+    theme: str = "light"   # "light" / "dark" / "system"
 
     @classmethod
     def load(cls, path: Path) -> "AppConfig":

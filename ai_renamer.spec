@@ -1,4 +1,4 @@
-# -*- mode: python ; coding: utf-8 -*-
+﻿# -*- mode: python ; coding: utf-8 -*-
 """AI-Renamer 便携版打包配置(PyInstaller spec)。
 
 方案:
@@ -53,7 +53,7 @@ exe = EXE(
     strip=False,
     upx=False,                      # 不启用 upx,避免杀软误报
     console=False,                  # --noconsole: 隐藏后台黑色窗口
-    icon=[],                        # 无自定义图标,使用 PyInstaller 默认
+    icon='assets/app-icon.ico',
     version='AI-Renamer-version.txt',   # 程序元信息,降低杀软误报
     disable_windowed_traceback=False,
     argv_emulation=False,

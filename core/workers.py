@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -45,6 +46,21 @@ class CollectWorker(QThread):
         self.root = Path(root)
         self.mode = mode            # "video" / "image"
         self.target_dir = Path(target_dir) if target_dir else None
+
+        self._pause_evt = threading.Event()
+
+    def request_pause(self):
+        """请求暂停:完成当前单项后阻塞等待恢复。"""
+        self._pause_evt.set()
+
+    def request_resume(self):
+        """恢复执行。"""
+        self._pause_evt.clear()
+
+    def _wait_if_paused(self):
+        """若处于暂停态则循环等待(每 50ms 检查),期间可被中断取消。"""
+        while self._pause_evt.is_set() and not self.isInterruptionRequested():
+            self.msleep(50)
 
     def run(self):
         try:
@@ -90,6 +106,21 @@ class AnalyzeWorker(QThread):
         self.cfg = config
         self.root = Path(root)
 
+        self._pause_evt = threading.Event()
+
+    def request_pause(self):
+        """请求暂停:完成当前单项后阻塞等待恢复。"""
+        self._pause_evt.set()
+
+    def request_resume(self):
+        """恢复执行。"""
+        self._pause_evt.clear()
+
+    def _wait_if_paused(self):
+        """若处于暂停态则循环等待(每 50ms 检查),期间可被中断取消。"""
+        while self._pause_evt.is_set() and not self.isInterruptionRequested():
+            self.msleep(50)
+
     def run(self):
         candidates: list[RenameCandidate] = []
         total = len(self.files)
@@ -105,6 +136,10 @@ class AnalyzeWorker(QThread):
             return
 
         for i, fp in enumerate(self.files, start=1):
+            if self.isInterruptionRequested():
+                self.log.emit("用户已取消分析")
+                break
+            self._wait_if_paused()
             if self.isInterruptionRequested():
                 self.log.emit("用户已取消分析")
                 break
@@ -211,10 +246,29 @@ class RenameWorker(QThread):
         super().__init__()
         self.tasks = list(tasks)
 
+        self._pause_evt = threading.Event()
+
+    def request_pause(self):
+        """请求暂停:完成当前单项后阻塞等待恢复。"""
+        self._pause_evt.set()
+
+    def request_resume(self):
+        """恢复执行。"""
+        self._pause_evt.clear()
+
+    def _wait_if_paused(self):
+        """若处于暂停态则循环等待(每 50ms 检查),期间可被中断取消。"""
+        while self._pause_evt.is_set() and not self.isInterruptionRequested():
+            self.msleep(50)
+
     def run(self):
         results: list[tuple[str, str, bool, str]] = []
         total = len(self.tasks)
         for i, (fp, stem) in enumerate(self.tasks, start=1):
+            if self.isInterruptionRequested():
+                self.log.emit("用户已取消重命名")
+                break
+            self._wait_if_paused()
             if self.isInterruptionRequested():
                 self.log.emit("用户已取消重命名")
                 break
